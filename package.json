@@ -1,0 +1,9 @@
+{
+  "name": "warplets-miniapp",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@upstash/redis": "^1.31.4",
+    "ethers": "^6.11.1"
+  }
+}

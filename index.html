@@ -1,0 +1,240 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<title>The Warplets — Holders Game + Leaderboard</title>
+<style>
+:root{--bg:#0b0b12;--fg:#eaeaff;--accent:#7c3aed;--edge:#1f1f35}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:Inter,system-ui,Segoe UI,Roboto,Arial,sans-serif}
+.wrap{max-width:424px;min-height:695px;margin:0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;gap:16px}
+.card{width:100%;background:#121223;border:1px solid var(--edge);border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+h1{font-size:20px;margin:0;text-align:center}p{opacity:.85;margin:0;text-align:center}
+.badge{display:inline-block;background:#1a1a2e;border:1px solid #2b2b4a;padding:6px 10px;border-radius:999px;font-size:12px}
+.row{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
+a{color:#b6a0ff;text-decoration:none}.muted{opacity:.6;font-size:12px}
+button{background:var(--accent);color:#fff;border:0;border-radius:14px;padding:12px 16px;font-weight:700;cursor:pointer}
+canvas{width:100%;max-width:424px;height:auto;border:1px solid var(--edge);border-radius:16px;background:radial-gradient(120% 120% at 50% 0%,#12122b 0%,#0a0a15 55%,#06060c 100%);display:none}
+.ok{display:block}
+.hud{position:relative;width:100%;max-width:424px;margin-top:-8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.tag{font-size:12px;opacity:.9;padding:6px 10px;border:1px solid var(--edge);border-radius:999px;background:#101020}
+.ctrls{display:flex;gap:8px}
+.ctrls>button{padding:8px 10px;border-radius:10px;background:#222246}
+.touchpad{display:none}
+.leader{width:100%;max-width:424px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:8px;border-bottom:1px solid #22223c;text-align:left}
+.rank{opacity:.7;width:28px}
+@media (hover:none){ .touchpad{display:flex;gap:12px;justify-content:space-between;width:100%;max-width:424px}
+.touchpad button{flex:1;padding:14px;border-radius:14px;background:#1a1a2e;border:1px solid var(--edge);color:#cfcfff;font-weight:700}}
+</style>
+</head><body>
+<div class="wrap">
+  <div class="card" id="gate">
+    <h1>🎮 The Warplets — Holders-Only</h1>
+    <p class="muted">Farcaster Mini App içinde aç → Base’te holder isen oyuna gir.</p>
+    <div class="row" style="margin-top:8px">
+      <span class="badge">Chain: Base (8453)</span>
+      <span class="badge" id="addr">Address: —</span>
+      <span class="badge" id="hold">Ownership: —</span>
+    </div>
+    <div class="row" style="margin-top:8px"><button id="retryBtn" style="display:none">Retry</button></div>
+    <p id="notHolder" style="display:none">Only holders can play. <a id="marketLink" href="#" target="_blank" rel="noopener">View collection</a></p>
+  </div>
+
+  <canvas id="game" width="392" height="560" aria-label="The Warplets Mini Game"></canvas>
+
+  <div class="hud" id="hud" style="display:none">
+    <div class="tag" id="scoreTag">Score: 0</div>
+    <div class="tag" id="lifeTag">❤❤❤</div>
+    <div class="ctrls">
+      <button id="pauseBtn">Pause</button>
+      <button id="shareBtn" title="Share score">Share</button>
+      <button id="saveBtn" title="Save to leaderboard">Save</button>
+    </div>
+  </div>
+
+  <div class="touchpad" id="touchpad">
+    <button id="leftBtn">⟵ Left</button>
+    <button id="rightBtn">Right ⟶</button>
+    <button id="slowBtn">Slow-Mo</button>
+  </div>
+
+  <div class="card leader" id="boardCard" style="display:none">
+    <h1>🏆 Leaderboard</h1>
+    <p class="muted">Top scores (FID • User • Score)</p>
+    <div id="boardWrap"><table id="board"><thead><tr><th class="rank">#</th><th>FID</th><th>User</th><th>Score</th></tr></thead><tbody></tbody></table></div>
+    <div class="row" style="margin-top:8px"><button id="refreshBtn">Refresh</button></div>
+  </div>
+
+  <p class="muted">Controls: ← → / A D • Space=Slow-Mo • P=Pause • Mobile: buttons</p>
+</div>
+
+<script type="module">
+/* ---------- Farcaster & Config ---------- */
+import { sdk } from 'https://esm.sh/@farcaster/miniapp-sdk';
+
+const CONTRACT_ADDRESS = '0x699727f9e01a822efdcf7333073f0461e5914b4e'; // ERC721 The Warplets
+const RPC_URL = 'https://developer-access-mainnet.base.org';
+const MARKET_URL = 'https://opensea.io/collection/the-warplets-farcaster';
+const APP_URL = location.origin + location.pathname; // embed url for share
+const API_URL = '/api/score'; // vercel function
+
+const $addr=document.getElementById('addr');
+const $hold=document.getElementById('hold');
+const $retry=document.getElementById('retryBtn');
+const $notHolder=document.getElementById('notHolder');
+const $market=document.getElementById('marketLink'); $market.href=MARKET_URL;
+const $game=document.getElementById('game');
+const $hud=document.getElementById('hud');
+const $boardCard=document.getElementById('boardCard');
+const $board=document.querySelector('#board tbody');
+const $refresh=document.getElementById('refreshBtn');
+
+await sdk.actions.ready(); // splash kapansın
+
+let provider;
+try{ provider = await sdk.wallet.getEthereumProvider(); }catch(e){ setStatus('Ownership: provider error'); }  /* :contentReference[oaicite:5]{index=5} */
+
+const context = sdk.context; // fid/username vs.  :contentReference[oaicite:6]{index=6}
+let currentScore = 0, best = Number(localStorage.getItem('warplets_best')||'0');
+
+/* ---------- Holder Gate ---------- */
+async function resolveAddress(){
+  try{
+    let acc = await provider.request({method:'eth_accounts'});
+    if(!acc || acc.length===0) acc = await provider.request({method:'eth_requestAccounts'});
+    return acc && acc[0] ? acc[0] : null;
+  }catch{ return null; }
+}
+async function ethCall(to,data){
+  const res = await fetch(RPC_URL,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'eth_call',params:[{to,data},'latest']})});
+  const j=await res.json(); if(j.error) throw new Error(j.error.message); return j.result;
+}
+async function keccakSelector(sig){
+  const { keccak_256 } = await import('https://esm.sh/js-sha3@0.9.2');
+  return '0x'+keccak_256(sig).slice(0,8);
+}
+async function encodeBalanceOf(address){
+  const selector = await keccakSelector('balanceOf(address)');
+  const arg = address.toLowerCase().replace(/^0x/,'').padStart(64,'0');
+  return selector + arg;
+}
+function setStatus(t){ $hold.textContent=t; }
+async function gate(){
+  $retry.style.display='none'; $notHolder.style.display='none'; $game.classList.remove('ok'); $hud.style.display='none';
+  const address = await resolveAddress();
+  $addr.textContent = 'Address: ' + (address ? address.slice(0,6)+'…'+address.slice(-4) : '—');
+  if(!address){ setStatus('Ownership: connect wallet in Farcaster'); $retry.style.display='inline-block'; return; }
+  try{
+    setStatus('Checking…');
+    const data = await encodeBalanceOf(address);
+    const ret = await ethCall(CONTRACT_ADDRESS, data);
+    const bal = BigInt(ret);
+    if(bal>0n){ setStatus('Ownership: ✅ holder'); startGame(); $boardCard.style.display='block'; fetchBoard(); }
+    else{ setStatus('Ownership: ❌ not holder'); $notHolder.style.display='block'; }
+  }catch(e){ console.error(e); setStatus('Ownership: error'); $retry.style.display='inline-block'; }
+}
+document.getElementById('retryBtn')?.addEventListener('click',gate);
+gate();
+
+/* ---------- Share & Leaderboard helpers ---------- */
+const pauseBtn = document.getElementById('pauseBtn');
+const shareBtn = document.getElementById('shareBtn');
+const saveBtn = document.getElementById('saveBtn');
+shareBtn.onclick = async ()=>{
+  const text = `I scored ${currentScore} in The Warplets Holders Game! #Farcaster`;
+  try{
+    const res = await sdk.actions.composeCast({ text, embeds:[APP_URL] }); /* :contentReference[oaicite:7]{index=7} */
+    if(res?.cast){ console.log('cast hash', res.cast.hash); }
+  }catch(e){ alert('Could not open composer'); }
+};
+
+saveBtn.onclick = async ()=>{ try{
+  const addr = (await resolveAddress())||'0x';
+  const ts = Date.now();
+  const payload = `warplets|fid:${context.user?.fid}|score:${currentScore}|ts:${ts}|addr:${addr}`;
+  const sig = await provider.request({ method:'personal_sign', params:[payload, addr] });
+  const r = await fetch(API_URL,{ method:'POST', headers:{'content-type':'application/json'},
+    body: JSON.stringify({ fid: context.user?.fid, username: context.user?.username||'', address: addr, score: currentScore, ts, sig })
+  });
+  const j = await r.json();
+  if(!r.ok){ alert('Save failed: '+(j?.error||r.status)); return; }
+  alert('Saved!'); fetchBoard();
+}catch(e){ alert('Save error'); console.error(e); }};
+
+async function fetchBoard(){
+  try{
+    const r = await fetch(API_URL, { method:'GET' });
+    const j = await r.json();
+    const rows = (j?.top||[]).map((x,i)=>`<tr><td class="rank">${i+1}</td><td>${x.fid}</td><td>@${x.username||''}</td><td><b>${x.score}</b></td></tr>`).join('');
+    $board.innerHTML = rows||'<tr><td colspan="4" class="muted">No scores yet.</td></tr>';
+  }catch(e){ console.error(e); }
+}
+document.getElementById('refreshBtn').onclick = fetchBoard;
+
+/* ----------------- Game v2 (kısaltılmış; skor ve best güncelliyor) ----------------- */
+const scoreTag = document.getElementById('scoreTag');
+const lifeTag = document.getElementById('lifeTag');
+const leftBtn = document.getElementById('leftBtn');
+const rightBtn = document.getElementById('rightBtn');
+const slowBtn = document.getElementById('slowBtn');
+const touchpad = document.getElementById('touchpad');
+
+function startGame(){
+  const c=$game,ctx=c.getContext('2d'); $game.classList.add('ok'); $hud.style.display='flex';
+  if (matchMedia('(hover:none)').matches) touchpad.style.display='flex';
+
+  const PX_SPEED=260, ENEMY_SPAWN_BASE=0.9, DIFF_STEP=0.0009, MAX_LIVES=3, SLOW_MO_FACTOR=0.45, SLOW_MO_DUR=1500, SHIELD_DUR=1800, COIN_SCORE=5;
+  let px=c.width/2, py=c.height-64, vx=0, lives=MAX_LIVES, score=0, combo=0, tPrev=performance.now(), accSpawn=0, spawnEvery=ENEMY_SPAWN_BASE, paused=false, over=false, slowLeft=1, shieldLeft=0;
+  const enemies=[], coins=[], particles=[];
+  const keys=new Set(); const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)); const rnd=(a,b)=>a+Math.random()*(b-a);
+  function circle(x,y,r,stroke,fill){ ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); if(fill){ctx.fillStyle=fill;ctx.fill();} if(stroke){ctx.lineWidth=2;ctx.strokeStyle=stroke;ctx.stroke();} }
+  function emit(x,y,col,n=8){ for(let i=0;i<n;i++){ particles.push({x,y,vx:rnd(-80,80),vy:rnd(-140,0),life:rnd(300,700),age:0,col}); } }
+  addEventListener('keydown',e=>{ if(e.key==='ArrowLeft'||e.key.toLowerCase()==='a') keys.add('L'); if(e.key==='ArrowRight'||e.key.toLowerCase()==='d') keys.add('R'); if(e.key===' ') useSlowMo(); if(e.key.toLowerCase()==='p') togglePause(); });
+  addEventListener('keyup',e=>{ if(e.key==='ArrowLeft'||e.key.toLowerCase()==='a') keys.delete('L'); if(e.key==='ArrowRight'||e.key.toLowerCase()==='d') keys.delete('R'); });
+  leftBtn.onclick = ()=>{ keys.add('L'); setTimeout(()=>keys.delete('L'),120); };
+  rightBtn.onclick = ()=>{ keys.add('R'); setTimeout(()=>keys.delete('R'),120); };
+  slowBtn.onclick = ()=> useSlowMo();
+  pauseBtn.onclick = ()=> togglePause();
+  function togglePause(){ if(over) return; paused=!paused; pauseBtn.textContent=paused?'Resume':'Pause'; }
+  function useSlowMo(){ if(slowLeft<=0 || over) return; slowLeft--; slowTimer=SLOW_MO_DUR; } let slowTimer=0;
+  function spawnEnemy(){ enemies.push({x:rnd(16,c.width-16),y:-20,r:rnd(10,16),vy:rnd(120,180),hue:rnd(340,10)}); }
+  function spawnCoin(){ coins.push({x:rnd(16,c.width-16),y:-20,r:7,vy:rnd(100,150)}); }
+  for(let i=0;i<5;i++)spawnEnemy(); for(let i=0;i<3;i++)spawnCoin();
+  const hudUpdate=()=>{ scoreTag.textContent=`Score: ${score}  •  Best: ${best}  •  Combo x${Math.max(1,Math.floor(combo/5)+1)}${slowLeft?`  •  Slow:${slowLeft}`:''}`; lifeTag.textContent='❤'.repeat(lives)+'·'.repeat(MAX_LIVES-lives); };
+  hudUpdate();
+
+  function loop(tNow){
+    let dt = (tNow - tPrev); tPrev = tNow; if(paused){ requestAnimationFrame(loop); return; }
+    let timeScale=1; if(slowTimer>0){ slowTimer-=dt; timeScale=SLOW_MO_FACTOR; if(slowTimer<=0) slowTimer=0; }
+    const dtSec=(dt/1000)*timeScale;
+    spawnEvery = Math.max(0.35, spawnEvery - dt*DIFF_STEP);
+    ctx.clearRect(0,0,c.width,c.height);
+    for(let i=0;i<50;i++){ const y=(tNow*0.04*i)%c.height; const x=(i*37)%c.width; ctx.globalAlpha=.15; circle(x,y,1,null,'#a6a6ff'); ctx.globalAlpha=1; }
+    vx=(keys.has('L')?-1:0)+(keys.has('R')?1:0); const px0=px; px=clamp(px+vx*PX_SPEED*dtSec,12,c.width-12);
+    if(px!==px0 && navigator.vibrate) try{ navigator.vibrate(0);}catch{}
+    if(shieldLeft>0){ shieldLeft-=dt; circle(px,py,16,'#8be9ff22',null); }
+    circle(px,py,12,'#cdb8ff','#7c3aed');
+    accSpawn += dtSec; if(accSpawn>=spawnEvery){ accSpawn=0; spawnEnemy(); if(Math.random()<0.55)spawnEnemy(); if(Math.random()<0.45)spawnCoin(); }
+    for(let i=enemies.length-1;i>=0;i--){ const e=enemies[i]; e.y+=e.vy*dtSec; ctx.beginPath(); ctx.arc(e.x,e.y,e.r,0,Math.PI*2); ctx.strokeStyle=`hsl(${e.hue} 100% 65%)`; ctx.lineWidth=2; ctx.stroke();
+      const d=Math.hypot(e.x-px,e.y-py); if(d<e.r+12){ if(shieldLeft>0){ score+=3; combo+=3; emit(e.x,e.y,'#8be9ff',12); enemies.splice(i,1); } else { lives--; combo=0; emit(px,py,'#ff6584',18); shieldLeft=1800; enemies.splice(i,1); if(lives<=0){ return gameOver(); } } }
+      else if(e.y>c.height+24){ enemies.splice(i,1); }
+    }
+    for(let i=coins.length-1;i>=0;i--){ const co=coins[i]; co.y+=co.vy*dtSec; circle(co.x,co.y,co.r,'#ffd36e','#ffcc4d');
+      const d=Math.hypot(co.x-px,co.y-py); if(d<co.r+12){ score += 5 + Math.floor(combo/5); combo++; emit(co.x,co.y,'#ffcc4d',10); coins.splice(i,1); if(Math.random()<.12 && slowLeft<2) slowLeft++; if(Math.random()<.10) shieldLeft=Math.max(shieldLeft,1800); }
+      else if(co.y>c.height+20){ coins.splice(i,1); combo=0; }
+    }
+    for(let i=particles.length-1;i>=0;i--){ const p=particles[i]; p.age+=dt; p.x+=p.vx*dtSec; p.y+=p.vy*dtSec; p.vy+=180*dtSec; const a=Math.max(0,1-p.age/p.life); ctx.globalAlpha=a; circle(p.x,p.y,2,null,p.col); ctx.globalAlpha=1; if(p.age>=p.life) particles.splice(i,1); }
+    if(score>best){ best=score; localStorage.setItem('warplets_best', String(best)); }
+    currentScore = score; // global
+    hudUpdate();
+    requestAnimationFrame(loop);
+  }
+  function gameOver(){
+    const ctx=$game.getContext('2d'); ctx.fillStyle='rgba(0,0,0,.65)'; ctx.fillRect(0,0,$game.width,$game.height);
+    ctx.fillStyle='#eaeaff'; ctx.font='bold 24px system-ui'; ctx.fillText('Game Over', $game.width/2-70, $game.height/2-20);
+    ctx.font='14px system-ui'; ctx.fillText(`Score: ${currentScore}  •  Best: ${best}`, $game.width/2-80, $game.height/2+6);
+  }
+  requestAnimationFrame(loop);
+}
+</script>
+</body></html>
